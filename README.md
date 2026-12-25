@@ -45,6 +45,8 @@ the platform and does nothing on non-Windows systems.
 - **Tray tooltip with unread counts per account** (e.g.
   "work: 3\npersonal: 12"), kept correct even through Thunderbird's own
   native tray icon updates.
+- **New-mail tray marker** — the red dot is shown only while Thunderbird
+  reports new messages, not merely because older messages remain unread.
 - **Taskbar badge sync** — the unread badge on the Windows taskbar icon is
   repainted with the same count as the tray icon.
 - Works around a Thunderbird core bug where the message pane / thread pane
@@ -115,7 +117,8 @@ sometimes several times in a row at startup. Rather than guessing a delay, the
 add-on wraps `MailNotificationManager._updateUnreadCount()` and re-applies its
 state right after each native write; the wrapper is removed on
 disable/uninstall/update. The red-dot icon itself is Thunderbird's built-in
-`IDI_MAILBIFF` resource, shown whenever the count is greater than zero.
+`IDI_MAILBIFF` resource, shown when the new-message count is greater than zero.
+The tooltip and taskbar badge continue to use unread counts.
 
 The Windows taskbar overlay badge is repainted with the same count through
 Thunderbird's own `WinUnreadBadge` module, honoring `mail.biff.show_badge`.

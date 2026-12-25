@@ -32,22 +32,24 @@ const IGNORED_FOLDER_USES = new Set([
 // own name on the first line.
 const MAX_TOOLTIP_LENGTH = 110;
 
-async function sumFolderUnread(folder, inboxOnly) {
+async function sumFolderCounts(folder, inboxOnly) {
   const uses = folder.specialUse ?? [];
   if (
     !uses.includes("inbox") &&
     uses.some(use => IGNORED_FOLDER_USES.has(use))
   ) {
-    return 0;
+    return { unread: 0, newMessages: 0 };
   }
 
   let unread = 0;
+  let newMessages = 0;
   // A saved search shows messages that are already counted where they live.
   if (!folder.isVirtual && (!inboxOnly || uses.includes("inbox"))) {
     try {
       const info = await browser.folders.getFolderInfo(folder.id);
       // Thunderbird reports -1 when it does not know the count.
       unread = Math.max(0, info.unreadMessageCount || 0);
+      newMessages = Math.max(0, info.newMessageCount || 0);
     } catch (ex) {
       console.warn(
         LOG_PREFIX,
@@ -57,10 +59,16 @@ async function sumFolderUnread(folder, inboxOnly) {
     }
   }
   // Walk the subfolders even with inboxOnly: the inbox may be nested.
-  const subSums = await Promise.all(
-    (folder.subFolders ?? []).map(sub => sumFolderUnread(sub, inboxOnly))
+  const subCounts = await Promise.all(
+    (folder.subFolders ?? []).map(sub => sumFolderCounts(sub, inboxOnly))
   );
-  return subSums.reduce((sum, n) => sum + n, unread);
+  return subCounts.reduce(
+    (sum, counts) => ({
+      unread: sum.unread + counts.unread,
+      newMessages: sum.newMessages + counts.newMessages,
+    }),
+    { unread, newMessages }
+  );
 }
 
 /** Cut `text` to `length` UTF-16 units without splitting a surrogate pair. */
@@ -111,18 +119,26 @@ async function buildUnreadSummary(inboxOnly) {
   const perAccount = await Promise.all(
     accounts.map(async account => {
       // account.rootFolder is a virtual container, not a real folder.
-      const sums = await Promise.all(
+      const counts = await Promise.all(
         (account.rootFolder.subFolders ?? []).map(folder =>
-          sumFolderUnread(folder, inboxOnly)
+          sumFolderCounts(folder, inboxOnly)
         )
       );
-      return { name: account.name, unread: sums.reduce((a, b) => a + b, 0) };
+      return {
+        name: account.name,
+        unread: counts.reduce((sum, count) => sum + count.unread, 0),
+        newMessages: counts.reduce((sum, count) => sum + count.newMessages, 0),
+      };
     })
   );
 
   const withUnread = perAccount.filter(account => account.unread > 0);
   return {
     total: withUnread.reduce((sum, account) => sum + account.unread, 0),
+    newMessages: perAccount.reduce(
+      (sum, account) => sum + account.newMessages,
+      0
+    ),
     tooltip: withUnread.length
       ? formatTooltip(withUnread)
       : browser.i18n.getMessage("trayNoUnread"),
@@ -130,7 +146,7 @@ async function buildUnreadSummary(inboxOnly) {
 }
 
 /** The last state successfully written natively, to skip identical pushes. */
-let lastPushedState = null; // { total, tooltip }
+let lastPushedState = null; // { total, newMessages, tooltip }
 
 async function pushTooltipNow({ force = false } = {}) {
   try {
@@ -139,19 +155,26 @@ async function pushTooltipNow({ force = false } = {}) {
     const summary = await buildUnreadSummary(countInboxOnly);
     // With the option off, still push our count (for the badge), with no text.
     const tooltip = showTooltip ? summary.tooltip : "";
-    const { total } = summary;
+    const { total, newMessages } = summary;
 
     if (
       !force &&
       lastPushedState?.total === total &&
+      lastPushedState.newMessages === newMessages &&
       lastPushedState.tooltip === tooltip
     ) {
       return;
     }
 
     // On failure nothing is recorded, so the next event retries.
-    if (await browser.MinimizeToTray.updateTrayTooltip(total, tooltip)) {
-      lastPushedState = { total, tooltip };
+    if (
+      await browser.MinimizeToTray.updateTrayTooltip(
+        total,
+        tooltip,
+        newMessages
+      )
+    ) {
+      lastPushedState = { total, newMessages, tooltip };
     } else {
       lastPushedState = null;
     }

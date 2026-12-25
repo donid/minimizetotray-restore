@@ -35,7 +35,13 @@ function timers() {
 
 // --- background.js ------------------------------------------------------
 
-const folder = (id, unread, extra = {}) => ({ id, name: id, unread, ...extra });
+const folder = (id, unread, extra = {}) => ({
+  id,
+  name: id,
+  unread,
+  newMessages: 0,
+  ...extra,
+});
 
 async function background({ accounts = [], stored = {}, os = "win", native = { closeToTray: false, startInTray: false }, pushOk = () => true, initFails = false, noNativeEvent = false } = {}) {
   const clock = timers();
@@ -66,7 +72,10 @@ async function background({ accounts = [], stored = {}, os = "win", native = { c
       onCreated: event("a1"), onDeleted: event("a2"), onUpdated: event("a3"),
     },
     folders: {
-      getFolderInfo: async id => ({ unreadMessageCount: all.get(id).unread }),
+      getFolderInfo: async id => ({
+        unreadMessageCount: all.get(id).unread,
+        newMessageCount: all.get(id).newMessages,
+      }),
       onFolderInfoChanged: event("info"), onDeleted: event("f1"), onMoved: event("f2"),
     },
     MinimizeToTray: {
@@ -79,7 +88,8 @@ async function background({ accounts = [], stored = {}, os = "win", native = { c
       syncTraySettings: log("sync"),
       watch: log("watch"),
       startMinimized: log("startMinimized"),
-      updateTrayTooltip: async (n, tip) => (calls.push(["push", n, tip]), pushOk()),
+      updateTrayTooltip: async (n, tip, newCount) =>
+        (calls.push(["push", n, tip, newCount]), pushOk()),
     },
   };
   const quiet = { info() {}, debug() {}, warn() {}, error() {} };
@@ -90,38 +100,62 @@ async function background({ accounts = [], stored = {}, os = "win", native = { c
   return { calls, pushes, events, clock, context, stored };
 }
 
-test("counts only real unread mail", async () => {
+test("counts unread mail for the tooltip and new mail for the tray marker", async () => {
   const bg = await background({
     accounts: [{
       name: "work",
       folders: [
-        folder("inbox", 3, { specialUse: ["inbox"], subFolders: [folder("sub", 2)] }),
+        folder("inbox", 3, {
+          newMessages: 1,
+          specialUse: ["inbox"],
+          subFolders: [folder("sub", 2, { newMessages: 1 })],
+        }),
         folder("unknown", -1),
-        folder("search", 50, { isVirtual: true }),
-        folder("trash", 7, { specialUse: ["trash"], subFolders: [folder("old", 9)] }),
+        folder("search", 50, { isVirtual: true, newMessages: 50 }),
+        folder("trash", 7, {
+          newMessages: 7,
+          specialUse: ["trash"],
+          subFolders: [folder("old", 9, { newMessages: 9 })],
+        }),
         folder("junk", 4, { specialUse: ["junk"] }),
         folder("all", 100, { specialUse: ["archives"] }),
       ],
     }],
   });
-  assert.deepEqual(bg.pushes(), [["push", 5, "work: 5"]]);
+  assert.deepEqual(bg.pushes(), [["push", 5, "work: 5", 2]]);
+});
+
+test("older unread messages do not show the new-mail tray marker", async () => {
+  const bg = await background({
+    accounts: [{ name: "work", folders: [folder("inbox", 4)] }],
+  });
+  assert.deepEqual(bg.pushes(), [["push", 4, "work: 4", 0]]);
 });
 
 test("inbox only: ignores other folders and applies at once", async () => {
   const accounts = [{
     name: "a",
     folders: [
-      folder("inbox", 3, { specialUse: ["inbox"], subFolders: [folder("sub", 2)] }),
-      folder("parent", 4, { subFolders: [folder("nested", 6, { specialUse: ["inbox"] })] }),
+      folder("inbox", 3, {
+        newMessages: 1,
+        specialUse: ["inbox"],
+        subFolders: [folder("sub", 2)],
+      }),
+      folder("parent", 4, {
+        subFolders: [folder("nested", 6, {
+          newMessages: 2,
+          specialUse: ["inbox"],
+        })],
+      }),
       folder("trash", 7, { specialUse: ["trash"] }),
     ],
   }];
   const bg = await background({ accounts, stored: { countInboxOnly: true } });
-  assert.deepEqual(bg.pushes().at(-1), ["push", 9, "a: 9"]);
+  assert.deepEqual(bg.pushes().at(-1), ["push", 9, "a: 9", 3]);
   bg.stored.countInboxOnly = false;
   await bg.events.storage[0]({ countInboxOnly: {} }, "local");
   await bg.clock.run();
-  assert.deepEqual(bg.pushes().at(-1), ["push", 15, "a: 15"]);
+  assert.deepEqual(bg.pushes().at(-1), ["push", 15, "a: 15", 3]);
 });
 
 test("a burst of events causes one extra walk, and no identical push", async () => {
@@ -135,6 +169,17 @@ test("a burst of events causes one extra walk, and no identical push", async () 
   await bg.clock.run(3);
   assert.equal(walks, 1);
   assert.equal(bg.pushes().length, 1);
+});
+
+test("a new-message count change refreshes the tray marker even if unread is unchanged", async () => {
+  const inbox = folder("inbox", 3, { specialUse: ["inbox"] });
+  const bg = await background({
+    accounts: [{ name: "a", folders: [inbox] }],
+  });
+  inbox.newMessages = 1;
+  bg.events.info[0]();
+  await bg.clock.run();
+  assert.deepEqual(bg.pushes().map(c => [c[1], c[3]]), [[3, 0], [3, 1]]);
 });
 
 test("a failed native write is retried", async () => {
@@ -177,7 +222,7 @@ test("storage changes are applied; first run adopts native settings", async () =
   bg.stored.showTooltip = false;
   await bg.events.storage[0]({ showTooltip: {} }, "local");
   await bg.clock.run();
-  assert.deepEqual(bg.pushes().at(-1), ["push", 0, ""]);
+  assert.deepEqual(bg.pushes().at(-1), ["push", 0, "", 0]);
 });
 
 test("first run: start-in-tray without close-to-tray does nothing, as in Thunderbird", async () => {
@@ -448,13 +493,13 @@ test("disabling leaves Thunderbird's settings as they are and stops reporting", 
 test("native writes are followed by ours; disable removes the hook", async () => {
   const tb = experiment();
   await tb.api.syncTraySettings(false, false);
-  await tb.api.updateTrayTooltip(-3, "x");
+  await tb.api.updateTrayTooltip(-3, "x", -1);
   assert.equal(tb.tray.at(-1)[0], 0);
-  await tb.api.updateTrayTooltip(4, "work: 4");
+  await tb.api.updateTrayTooltip(4, "work: 4", 2);
   await drain();
   tb.tray.length = 0;
   await tb.manager._updateUnreadCount();
-  assert.deepEqual(tb.tray.map(e => (e === "native" ? e : e[0])), ["native", 4]);
+  assert.deepEqual(tb.tray.map(e => (e === "native" ? e : e[0])), ["native", 2]);
   assert.deepEqual([...tb.overlay.at(-1)], [4, "img4"]);
   tb.instance.onShutdown(false);
   assert.equal(Object.hasOwn(tb.manager, "_updateUnreadCount"), false);
@@ -462,8 +507,8 @@ test("native writes are followed by ours; disable removes the hook", async () =>
 
 test("badge works with the 2-argument module of TB 154-158", async () => {
   const tb = experiment({ badgeArity: 2 });
-  await tb.api.updateTrayTooltip(2, "a: 2");
-  await tb.api.updateTrayTooltip(0, "");
+  await tb.api.updateTrayTooltip(2, "a: 2", 1);
+  await tb.api.updateTrayTooltip(0, "", 0);
   await drain();
   assert.deepEqual(tb.overlay.map(e => e[0]), [2, 0]);
 });
@@ -567,10 +612,10 @@ test("a stuck paint times out, and only the newest waiting one follows", async (
       return count === 1 ? new Promise(() => {}) : Promise.resolve();
     },
   });
-  await tb.api.updateTrayTooltip(1, "a");
+  await tb.api.updateTrayTooltip(1, "a", 1);
   await drain();
   for (const n of [2, 3, 4]) {
-    await tb.api.updateTrayTooltip(n, "a");
+    await tb.api.updateTrayTooltip(n, "a", n);
   }
   await tb.clock.run();
   assert.deepEqual(tb.overlay, [1, 4]);
@@ -579,7 +624,7 @@ test("a stuck paint times out, and only the newest waiting one follows", async (
 
 test("a successful paint leaves no timer behind", async () => {
   const tb = experiment();
-  await tb.api.updateTrayTooltip(2, "a");
+  await tb.api.updateTrayTooltip(2, "a", 2);
   await drain();
   assert.equal(tb.clock.size(), 0);
 });
@@ -593,9 +638,9 @@ test("a failing badge renderer is logged and does not block later paints", async
       return `img${n}`;
     },
   });
-  await tb.api.updateTrayTooltip(1, "a");
+  await tb.api.updateTrayTooltip(1, "a", 1);
   await drain();
-  await tb.api.updateTrayTooltip(2, "a");
+  await tb.api.updateTrayTooltip(2, "a", 2);
   await drain();
   assert.equal(errors.length, 1);
   assert.deepEqual(tb.overlay.map(e => e[0]), [2]);

@@ -44,7 +44,7 @@
         "name": "updateTrayTooltip",
         "type": "function",
         "async": true,
-        "description": "Sets the tray icon's unread state and tooltip, and repaints the taskbar overlay badge with the same count (honoring mail.biff.show_badge). Returns false if the tray write failed.",
+        "description": "Sets the tray icon's new-message indicator and tooltip, and repaints the taskbar overlay badge with the unread count (honoring mail.biff.show_badge). Returns false if the tray write failed.",
         "parameters": [
           {
             "name": "unreadCount",
@@ -54,6 +54,11 @@
           {
             "name": "tooltip",
             "type": "string"
+          },
+          {
+            "name": "newMessageCount",
+            "type": "integer",
+            "minimum": 0
           }
         ]
       }

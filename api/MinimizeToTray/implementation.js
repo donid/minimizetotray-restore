@@ -39,7 +39,7 @@ function later(fn, ms) {
 // signature detection is needed.
 //
 // The red-dot icon comes from the native code itself (IDI_MAILBIFF), shown
-// whenever the count passed here is greater than zero.
+// whenever the new-message count passed here is greater than zero.
 
 let osIntegrationService = null;
 
@@ -54,8 +54,8 @@ function getOsIntegration() {
   return osIntegrationService;
 }
 
-function pushUnreadCountToTray(unreadCount, tooltip) {
-  getOsIntegration().updateUnreadCount(unreadCount, tooltip, null);
+function pushTrayCountToNative(newMessageCount, tooltip) {
+  getOsIntegration().updateUnreadCount(newMessageCount, tooltip, null);
 }
 
 // --- Windows taskbar overlay badge sync --------------------------------
@@ -311,8 +311,8 @@ function schedulePaneRestore(win) {
 }
 
 /**
- * The last unread state pushed by the WebExtension side through
- * updateTrayTooltip(), re-applied after hiding and after native writes.
+ * The last state pushed by the WebExtension side through updateTrayTooltip(),
+ * re-applied after hiding and after native writes.
  */
 let cachedTooltip = null;
 
@@ -332,7 +332,10 @@ async function reassertUnreadState() {
     return;
   }
   try {
-    pushUnreadCountToTray(cachedTooltip.unreadCount, cachedTooltip.tooltip);
+    pushTrayCountToNative(
+      cachedTooltip.newMessageCount,
+      cachedTooltip.tooltip
+    );
   } catch (ex) {
     console.error(LOG_PREFIX, "Failed to reapply tray state.", ex);
   }
@@ -544,7 +547,10 @@ function hideWindowToTray(win) {
 
     // Make sure a newly created tray icon carries our state.
     if (cachedTooltip) {
-      pushUnreadCountToTray(cachedTooltip.unreadCount, cachedTooltip.tooltip);
+      pushTrayCountToNative(
+        cachedTooltip.newMessageCount,
+        cachedTooltip.tooltip
+      );
     }
   } catch (ex) {
     console.error(LOG_PREFIX, "Failed to hide window to tray.", ex);
@@ -812,12 +818,17 @@ var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
           });
           registerNativePrefObserver();
         },
-        async updateTrayTooltip(unreadCount, tooltip) {
+        async updateTrayTooltip(unreadCount, tooltip, newMessageCount) {
           const count = Math.max(0, unreadCount);
-          cachedTooltip = { unreadCount: count, tooltip };
+          const newCount = Math.max(0, newMessageCount);
+          cachedTooltip = {
+            unreadCount: count,
+            newMessageCount: newCount,
+            tooltip,
+          };
           let ok = true;
           try {
-            pushUnreadCountToTray(count, tooltip);
+            pushTrayCountToNative(newCount, tooltip);
           } catch (ex) {
             ok = false;
             console.error(LOG_PREFIX, "Failed to update tray tooltip.", ex);
